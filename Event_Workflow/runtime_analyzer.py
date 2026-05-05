@@ -2,7 +2,7 @@
 
 Reads the EventBus DEBUG log produced by client/event/event_bus.py, extracts
 per-topic publish events, and correlates them against the resolved_topic_index
-loaded from the scan store caches.  All results are returned in memory.
+produced by TopicScanner.  All results are returned in memory.
 """
 from __future__ import annotations
 
@@ -186,7 +186,7 @@ class RuntimeLogAnalyzer:
         Parameters
         ----------
         resolved_topic_index:
-            Cached resolved_topic_index loaded from eda_scan_store.sqlite3.
+            Output from TopicScanner.scan()[2] (resolved_topic_index).
         log_path:
             Path to a specific .log file.  If None the latest log in LOG_DIR
             is used.  If no log exists an empty report is returned.

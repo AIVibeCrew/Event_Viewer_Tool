@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from PyQt6.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSlot
+from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSlot
 from PyQt6.QtGui import QBrush, QColor, QCursor, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -52,7 +52,6 @@ from PyQt6.QtWidgets import (
     QSizePolicy,
     QLayout,
     QColorDialog,
-    QMessageBox,
 )
 
 from Event_Workflow.module_graph.ui_modules_widget import create_modules_pane
@@ -84,7 +83,6 @@ def _copy_text_to_clipboard(text: str) -> None:
 QT_BINDINGS = SimpleNamespace(
     QObject=QObject,
     Qt=Qt,
-    QThread=QThread,
     QTimer=QTimer,
     QUrl=QUrl,
     qt_slot=pyqtSlot,
@@ -122,7 +120,6 @@ QT_BINDINGS = SimpleNamespace(
     QSizePolicy=QSizePolicy,
     QLayout=QLayout,
     QColorDialog=QColorDialog,
-    QMessageBox=QMessageBox,
     QShortcut=QShortcut,
     QKeySequence=QKeySequence,
     pyqtSignal=__import__("PyQt6.QtCore", fromlist=["pyqtSignal"]).pyqtSignal,
@@ -171,24 +168,6 @@ def create_gui_runner(qt: SimpleNamespace):
             if pane and hasattr(pane, "request_node_menu"):
                 pane.request_node_menu(data)
 
-        @qt.qt_slot(str)
-        def topicRenameRequested(self, payload: str) -> None:
-            try:
-                data = json.loads(payload)
-            except Exception:
-                data = {"payload": payload}
-            topic_key = str((data or {}).get("topic_key") or "").strip() or None
-            self.open_topic_rename_dialog(topic_key)
-
-        def open_topic_rename_dialog(self, topic_expr: str | None = None) -> None:
-            pane = self._active_pane()
-            if pane and hasattr(pane, "show_rename_for_topic"):
-                pane.show_rename_for_topic(topic_expr)
-
-        def publish_scan_data(self, scan_data: dict[str, Any]) -> None:
-            if self._parent and hasattr(self._parent, "_apply_scan_data"):
-                self._parent._apply_scan_data(scan_data)
-
         def _active_pane(self):
             if self._parent and hasattr(self._parent, "active_pane"):
                 return self._parent.active_pane()
@@ -207,7 +186,7 @@ def create_gui_runner(qt: SimpleNamespace):
             self._settings_dlg.scanFinished.connect(self._on_scan_completed)
 
             self._build_ui()
-            qt.QTimer.singleShot(0, self._full_refresh)
+            self._full_refresh()
 
         def _build_ui(self) -> None:
             central = qt.QWidget()
@@ -222,6 +201,7 @@ def create_gui_runner(qt: SimpleNamespace):
 
             menu_bar.addAction("Settings", self._open_settings)
             menu_bar.addAction("Refresh", self._full_refresh)
+            menu_bar.addAction("Poll Changes", self._poll_changes)
 
             toolbar.setContentsMargins(6, 4, 6, 4)
             toolbar.addStretch()
@@ -239,9 +219,6 @@ def create_gui_runner(qt: SimpleNamespace):
             self._topics_pane  = TopicsPane(self._bridge)
             self._modules_pane = ModulesPane(self._bridge)
 
-            self._topics_pane.renameApplied.connect(self._on_rename_applied)
-            self._modules_pane.renameApplied.connect(self._on_rename_applied)
-
             self._tabs.addTab(self._topics_pane,  "🗞️ Topics")
             self._tabs.addTab(self._modules_pane, "📦 Modules")
 
@@ -256,44 +233,10 @@ def create_gui_runner(qt: SimpleNamespace):
 
         def _full_refresh(self):
             """설정 창을 통해 캐시 로드 또는 스캔을 수행합니다."""
-            try:
-                scan_data = self._settings_dlg.pipeline.reload_from_repository()
-            except Exception:
-                scan_data = {}
-            self._settings_dlg.current_scan_data = dict(scan_data or {})
-            try:
-                self._settings_dlg._refresh_scan_status(
-                    (scan_data or {}).get("scan_state"),
-                    (scan_data or {}).get("topic_health"),
-                )
-            except Exception:
-                pass
-            self._apply_scan_data(scan_data or {})
+            self._settings_dlg.modules_tab.request_scan()
         
         @qt.qt_slot(dict)
         def _on_scan_completed(self, scan_data: dict):
-            self._apply_scan_data(scan_data)
-
-        def _apply_scan_data(self, scan_data: dict) -> None:
-            # Keep the SettingsDialog snapshot isolated from any downstream pane mutation.
-            self._settings_dlg.current_scan_data = dict(scan_data or {})
-            delta = (scan_data or {}).get("delta") or {}
-            if delta:
-                topic_applied = False
-                module_applied = False
-                if hasattr(self._topics_pane, "apply_delta"):
-                    try:
-                        topic_applied = bool(self._topics_pane.apply_delta(delta, scan_data))
-                    except Exception:
-                        topic_applied = False
-                if hasattr(self._modules_pane, "apply_delta"):
-                    try:
-                        module_applied = bool(self._modules_pane.apply_delta(delta, scan_data))
-                    except Exception:
-                        module_applied = False
-                if topic_applied and module_applied:
-                    return
-
             self._topics_pane.set_scan_data(scan_data)
             self._modules_pane.set_scan_data(scan_data)
             self._topics_pane.render_current()
@@ -301,26 +244,9 @@ def create_gui_runner(qt: SimpleNamespace):
         
         def _open_settings(self) -> None:
             self._settings_dlg.show()
-
-        def _open_rename_dialog(self, topic_expr: str | None = None) -> None:
-            pane = self.active_pane()
-            if pane and hasattr(pane, "show_rename_for_topic"):
-                pane.show_rename_for_topic(topic_expr)
-
-        @qt.qt_slot(dict)
-        def _on_rename_applied(self, report: dict) -> None:
-            """Trigger a full refresh after an Apply run so the scan store reflects renamed topics."""
-            try:
-                self._full_refresh()
-            except Exception:
-                pass
         
         def _poll_changes(self):
-             self._open_settings()
-             try:
-                 self._settings_dlg._set_status("Use Scan Run to update the SQLite scan store.")
-             except Exception:
-                 pass
+             self._settings_dlg.modules_tab.request_scan()
         
     # ------------------------------------------------------------------
 

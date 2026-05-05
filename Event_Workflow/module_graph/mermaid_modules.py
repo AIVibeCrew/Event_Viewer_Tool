@@ -14,7 +14,7 @@ from typing import Any, Iterable
 import json
 from collections import defaultdict
 from ..html_renderers import ModuleHtmlRenderer, DisplayUnit, TopicHtmlRenderer
-from ..settings_widget.setting.cach_helper import Classifier
+from ..settings_widget.setting.cach_helper import Classifier, ROLE_MODEL, ROLE_VIEW
 from Event_Workflow.topics_graph.mermaid_topics import (
     _append_class_assignments,
         _choose_focus_module,
@@ -66,11 +66,15 @@ def render_display_unit_detail(unit: DisplayUnit, module_map: dict[str, Any]) ->
     return _MODULE_HTML.render_display_unit_detail(unit, module_map)
 
 
-def render_display_unit_detail_split(unit: DisplayUnit, module_map: dict[str, Any]) -> tuple[str, str]:
+def render_display_unit_detail_split(
+    unit: DisplayUnit, module_map: dict[str, Any]
+) -> tuple[str, str]:
     return  _MODULE_HTML.render_display_unit_detail_split(unit, module_map)
 
 
-def render_module_detail_split(module_name: str, module_entry: dict[str, Any]) -> tuple[str, str]:
+def render_module_detail_split(
+    module_name: str, module_entry: dict[str, Any]
+) -> tuple[str, str]:
     return _MODULE_HTML.render_module_detail_split(module_name, module_entry)
 
 
@@ -196,12 +200,10 @@ def build_module_sequence_view(
         lines.append("    Note over System: No shared event flow found for the selected modules")
 
     anchor_names = [u.anchor_module for u in selected_units]
-    model_role = Classifier.type_name("model")
-    view_role = Classifier.type_name("view")
     related_model_count = sum(
         1
         for m in related_members
-        if Classifier.classify_entity("module", title=m, meta=module_map.get(m) or {}).get("role") == model_role
+        if Classifier.classify_entity("module", title=m, meta=module_map.get(m) or {}).get("role") == ROLE_MODEL
     )
     details_html = html.render_module_sequence_details(
         anchor_names,
@@ -210,7 +212,7 @@ def build_module_sequence_view(
         view_companion_count=sum(
             1
             for m in selected_members
-            if Classifier.classify_entity("module", title=m, meta=module_map.get(m) or {}).get("role") == view_role
+            if Classifier.classify_entity("module", title=m, meta=module_map.get(m) or {}).get("role") == ROLE_VIEW
         ),
         event_flow_count=event_lines,
     )

@@ -265,20 +265,13 @@ class TopicGraphBuilder:
             m["path"] = module_info.get("path") or m.get("path")
 
             pub_locs = module_info.get("publish_locations") or []
-            if not pub_locs:
-                # Fallback 1: full-scan in-memory format uses publishes_resolved.
-                # Fallback 2: v8 DB-loaded format has no locations but has 'publishes'.
-                fallback_pub = (
-                    module_info.get("publishes_resolved")
-                    or module_info.get("publishes")
-                    or []
-                )
+            if not pub_locs and module_info.get("publishes_resolved"):
                 pub_locs = [
                     {
                         "topic": t, "resolved_topic": t,
                         "module": module_name, "path": m.get("path"),
                     }
-                    for t in fallback_pub
+                    for t in module_info.get("publishes_resolved") or []
                 ]
             for raw in pub_locs:
                 loc = _normalize_location(raw, default_role="publisher")
@@ -293,20 +286,13 @@ class TopicGraphBuilder:
                     add_publish_edge(module_name, topic_name, ll)
 
             sub_locs = module_info.get("subscribe_locations") or []
-            if not sub_locs:
-                # Fallback 1: full-scan in-memory format uses subscribes_resolved.
-                # Fallback 2: v8 DB-loaded format has no locations but has 'subscribes'.
-                fallback_sub = (
-                    module_info.get("subscribes_resolved")
-                    or module_info.get("subscribes")
-                    or []
-                )
+            if not sub_locs and module_info.get("subscribes_resolved"):
                 sub_locs = [
                     {
                         "topic": t, "resolved_topic": t,
                         "module": module_name, "path": m.get("path"),
                     }
-                    for t in fallback_sub
+                    for t in module_info.get("subscribes_resolved") or []
                 ]
             for raw in sub_locs:
                 loc = _normalize_location(raw, default_role="subscriber")

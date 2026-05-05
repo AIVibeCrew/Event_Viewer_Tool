@@ -26,12 +26,10 @@ def create_paths_tab(parent):
             main_layout.setContentsMargins(0, 0, 0, 0)
             main_layout.setSpacing(8)
 
-            path_rules_panel = qt.QWidget()
-            panel_layout = qt.QVBoxLayout(path_rules_panel)
-            panel_layout.setContentsMargins(0, 0, 0, 0)
-            panel_layout.setSpacing(4)
-
-            panel_layout.addWidget(qt.QLabel("제외경로 및 파일"))
+            left_panel = qt.QWidget()
+            left_layout = qt.QVBoxLayout(left_panel)
+            left_layout.setContentsMargins(0, 0, 0, 0)
+            left_layout.setSpacing(6)
 
             self.path_rules_script = qt.QPlainTextEdit()
             self.path_rules_script.setPlaceholderText("경로 지정 룰을 작성하세요. 예:\n# 예시\n*.log\nbuild/\ntemp/")
@@ -39,10 +37,9 @@ def create_paths_tab(parent):
             self.path_rules_script.setMaximumHeight(120)
             self.path_rules_script.setPlainText(str(self.parent.path_rules_text or ""))
             self.path_rules_script.textChanged.connect(self.auto_save_path_rules)
+            left_layout.addWidget(self.path_rules_script)
 
             button_row = qt.QHBoxLayout()
-            button_row.setSpacing(2)
-            button_row.setContentsMargins(0, 0, 0, 0)
             add_folder_btn = qt.QPushButton("폴더 추가")
             add_folder_btn.clicked.connect(self.add_scan_folder)
             add_files_btn = qt.QPushButton("파일 추가(복수)")
@@ -56,25 +53,24 @@ def create_paths_tab(parent):
             button_row.addWidget(remove_path_btn)
             button_row.addWidget(reset_path_btn)
             button_row.addStretch()
-            panel_layout.addLayout(button_row)
-            panel_layout.addWidget(self.path_rules_script)
+            left_layout.addLayout(button_row)
 
             self.module_list_widget = qt.QListWidget()
             self.module_list_widget.setMinimumSize(900, 350)
             self.module_list_widget.currentItemChanged.connect(self._sync_registered_modules)
+            left_layout.addWidget(self.module_list_widget, 1)
 
-            module_list_panel = qt.QWidget()
-            right_layout = qt.QVBoxLayout(module_list_panel)
+            right_panel = qt.QWidget()
+            right_layout = qt.QVBoxLayout(right_panel)
             right_layout.setContentsMargins(0, 0, 0, 0)
             right_layout.setSpacing(6)
             right_layout.addWidget(qt.QLabel("등록 모듈 리스트"))
             self.registered_modules_list_widget = qt.QListWidget()
             self.registered_modules_list_widget.setMinimumSize(300, 720)
             right_layout.addWidget(self.registered_modules_list_widget, 1)
-            panel_layout.addWidget(self.module_list_widget, 1)
 
-            main_layout.addWidget(path_rules_panel, 5)
-            main_layout.addWidget(module_list_panel, 2)
+            main_layout.addWidget(left_panel, 3)
+            main_layout.addWidget(right_panel, 1)
 
             self.path_widgets = [
                 self.path_rules_script,
@@ -87,16 +83,7 @@ def create_paths_tab(parent):
             ]
 
         def auto_save_path_rules(self) -> None:
-            new_rules = self.path_rules_script.toPlainText()
-            self.parent.path_rules_text = str(new_rules or "")
-            self.parent.settings_repo.save_bundle(
-                scan_paths=self.parent.current_scan_roots,
-                module_role_overrides=self.parent.module_role_overrides,
-                classify_script=self.parent.classify_script_json,
-                classify_info=self.parent.classify_info_json,
-                path_rules=self.parent.path_rules_text,
-            )
-            self.pathRulesChanged.emit(new_rules)
+            self.pathRulesChanged.emit(self.path_rules_script.toPlainText())
 
         def _normalized_rules(self) -> list[str]:
             return [
@@ -192,7 +179,7 @@ def create_paths_tab(parent):
                 self.registered_modules_list_widget.addItem(str(module_name))
 
         def load_path_panel(self) -> None:
-            path_names = " | ".join(Path(str(path)).name for path in self.parent.current_scan_roots)
+            path_names = " | ".join(path.name for path in self.parent.current_scan_roots)
             self.parent.paths_label.setText(f"Scan Paths: {path_names}")
             self.parent.db_label.setText(f"DB: {self.parent.cache_mgr.db_file.name}")
             self.parent.cache_label.setText(f"Summary: {self.parent.cache_mgr.db_file.name}")
@@ -200,14 +187,7 @@ def create_paths_tab(parent):
             self._render_module_lists()
 
         def _commit_paths(self, paths: list[Path]) -> None:
-            self.parent.current_scan_roots = [Path(str(path)) for path in paths]
-            self.parent.settings_repo.save_bundle(
-                scan_paths=self.parent.current_scan_roots,
-                module_role_overrides=self.parent.module_role_overrides,
-                classify_script=self.parent.classify_script_json,
-                classify_info=self.parent.classify_info_json,
-                path_rules=self.parent.path_rules_text,
-            )
+            self.parent.current_scan_roots = list(paths)
             self.load_path_panel()
             self.pathsChanged.emit([str(path) for path in self.parent.current_scan_roots])
 
@@ -268,5 +248,6 @@ def create_paths_tab(parent):
             self.statusMessage.emit("기본 경로로 재설정했습니다")
 
     return PathsTab(parent)
+
 
 

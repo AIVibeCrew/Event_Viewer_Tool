@@ -14,7 +14,6 @@ This class is intentionally decoupled from TopicsPane; they share no
 """
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -29,7 +28,6 @@ from .mermaid_modules import (
     render_module_detail_split,
     render_module_sequence_details,
 )
-from ..topic_refactor.ui_inline_rename_panel import create_inline_rename_panel
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -61,129 +59,10 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
     _topic_html  = TopicHtmlRenderer(_html)
     _builder     = ModuleDiagramBuilder(module_html=_module_html)
     _graph_builder = ModuleGraphBuilder()
-    _ew_dir = repo_root / "tools" / "user_interface_tool" / "Event_Workflow"
-
-    TopicRenamePanel = create_inline_rename_panel(qt, repo_root, _ew_dir)
 
     # Helpers
     def _unit_display_label(unit: "DisplayUnit") -> str:
         return unit.display_label()
-
-    # -----------------------------------------------------------------------
-
-    class ModuleTopicPanel(qt.QWidget):
-        """Side panel that shows topics used in the selected module.
-
-        Layout (vertical):
-          • Title label
-          • Topic list (QListWidget) – 📤 publish / 📥 subscribe entries
-          • Inline TopicRenamePanel (shown when a topic is selected)
-        """
-
-        _ROLE_TOPIC = qt.Qt.ItemDataRole.UserRole
-        _ROLE_KIND  = qt.Qt.ItemDataRole.UserRole + 1
-
-        renameApplied = qt.pyqtSignal(dict)
-
-        def __init__(self, parent: Any = None) -> None:
-            super().__init__(parent)
-            self._graph_index: dict = {}
-            self._module_key: str | None = None
-            self._build_ui()
-
-        def _build_ui(self) -> None:
-            lyt = qt.QVBoxLayout(self)
-            lyt.setContentsMargins(6, 4, 6, 4)
-            lyt.setSpacing(4)
-            self.setStyleSheet("background-color:#1a1a1a;color:#d4d4d4;")
-
-            self._title = qt.QLabel("📦 Module Topics")
-            self._title.setStyleSheet(
-                "font-weight:bold;font-size:12px;color:#9cdcfe;padding-bottom:2px;"
-            )
-            lyt.addWidget(self._title)
-
-            self._topic_list = qt.QListWidget()
-            self._topic_list.setStyleSheet(
-                "background:#252526;color:#cccccc;border:none;font-size:11px;"
-                "font-family:'Malgun Gothic',Consolas,monospace;"
-            )
-            self._topic_list.setMaximumHeight(160)
-            self._topic_list.setEditTriggers(
-                qt.QAbstractItemView.EditTrigger.NoEditTriggers
-            )
-            lyt.addWidget(self._topic_list)
-
-            # Embedded rename panel
-            self._rename_panel = TopicRenamePanel(parent=self)
-            self._rename_panel.renameApplied.connect(self.renameApplied.emit)
-            lyt.addWidget(self._rename_panel)
-            self._rename_panel.hide()
-
-            self._topic_list.itemSelectionChanged.connect(self._on_topic_selected)
-
-        def load_module(self, module_key: str, graph_index: dict) -> None:
-            """Populate the panel with topics from *module_key*."""
-            self._module_key = module_key
-            self._graph_index = graph_index
-
-            module_entry = (graph_index.get("modules") or {}).get(module_key) or {}
-            publishes  = list(module_entry.get("publishes")  or [])
-            subscribes = list(module_entry.get("subscribes") or [])
-
-            short_name = module_key.split("/")[-1]
-            self._title.setText(f"📦 Topics: {short_name}")
-
-            self._topic_list.blockSignals(True)
-            self._topic_list.clear()
-            if not publishes and not subscribes:
-                empty = qt.QListWidgetItem("(no topics)")
-                empty.setData(self._ROLE_TOPIC, None)
-                empty.setData(self._ROLE_KIND, "empty")
-                self._topic_list.addItem(empty)
-            else:
-                for t in publishes:
-                    item = qt.QListWidgetItem(f"📤 {t}")
-                    item.setData(self._ROLE_TOPIC, t)
-                    item.setData(self._ROLE_KIND, "publish")
-                    item.setForeground(qt.QBrush(qt.QColor("#4ec9b0")))
-                    self._topic_list.addItem(item)
-                for t in subscribes:
-                    item = qt.QListWidgetItem(f"📥 {t}")
-                    item.setData(self._ROLE_TOPIC, t)
-                    item.setData(self._ROLE_KIND, "subscribe")
-                    item.setForeground(qt.QBrush(qt.QColor("#dcdcaa")))
-                    self._topic_list.addItem(item)
-            self._topic_list.blockSignals(False)
-
-            self._rename_panel.clear()
-            self._rename_panel.hide()
-            self.show()
-
-        def load_topic_directly(self, topic_name: str, graph_index: dict) -> None:
-            """Show inline rename panel for *topic_name* without selecting a module first."""
-            self._graph_index = graph_index
-            self._rename_panel.load_topic(topic_name, graph_index)
-            self.show()
-
-        def clear(self) -> None:
-            self._module_key = None
-            self._topic_list.clear()
-            self._rename_panel.clear()
-            self._rename_panel.hide()
-
-        def _on_topic_selected(self) -> None:
-            selected = self._topic_list.selectedItems()
-            if not selected:
-                self._rename_panel.clear()
-                self._rename_panel.hide()
-                return
-            topic_key = selected[0].data(self._ROLE_TOPIC)
-            if not topic_key:
-                self._rename_panel.clear()
-                self._rename_panel.hide()
-                return
-            self._rename_panel.load_topic(topic_key, self._graph_index)
 
     # -----------------------------------------------------------------------
 
@@ -193,8 +72,6 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
         _ROLE_KEY  = qt.Qt.ItemDataRole.UserRole
         _ROLE_KIND = qt.Qt.ItemDataRole.UserRole + 1
 
-        renameApplied = qt.pyqtSignal(dict)
-
         def __init__(self, bridge, parent: Any = None) -> None:
             super().__init__(parent)
             self._bridge = bridge
@@ -203,8 +80,6 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             self.expanded_modules: set[str] = set()
             self._view_mode: str = VIEW_MODULE_SEQUENCE
             self._selected_module_keys: set[str] = set()
-            # Cached build_display_units result — recomputed only when graph_index changes.
-            self._display_units: list = []
             self._build_ui()
 
         # -------------------------------------------------------------------
@@ -260,14 +135,17 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             btn_row.addWidget(self._auto_cb)
             left_lyt.addLayout(btn_row)
 
-            # ---- Right panel (diagram + detail + module topic panel) ----
+            # ---- Right panel (diagram + detail) ----
             right_splitter = qt.QSplitter(qt.Qt.Orientation.Vertical)
             self.web_view = qt.QWebEngineView()
             self.web_view.setStyleSheet("background-color:#1e1e1e;")
             self.web_view.setContextMenuPolicy(qt.Qt.ContextMenuPolicy.NoContextMenu)
 
-            # Bottom: detail panel (left 1/2) + module topic panel (right 1/2)
-            bottom_splitter = qt.QSplitter(qt.Qt.Orientation.Horizontal)
+            # Bottom row: detail_panel (3/4) + anchor_impact_panel (1/4)
+            bottom_widget = qt.QWidget()
+            bottom_layout = qt.QHBoxLayout(bottom_widget)
+            bottom_layout.setContentsMargins(0, 0, 0, 0)
+            bottom_layout.setSpacing(0)
 
             self.detail_panel = qt.QTextBrowser()
             self.detail_panel.setStyleSheet(
@@ -276,16 +154,20 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             )
             self.detail_panel.setOpenExternalLinks(False)
 
-            self._module_topic_panel = ModuleTopicPanel()
-            self._module_topic_panel.hide()
-            self._module_topic_panel.renameApplied.connect(self._on_rename_applied)
+            self.anchor_impact_panel = qt.QTextBrowser()
+            self.anchor_impact_panel.setStyleSheet(
+                "background-color:#1a1a1a;color:#d4d4d4;"
+                "font-family:'Malgun Gothic',Consolas,monospace;"
+                "border-top:1px solid #333;border-left:1px solid #444;"
+            )
+            self.anchor_impact_panel.setOpenExternalLinks(False)
 
-            bottom_splitter.addWidget(self.detail_panel)
-            bottom_splitter.addWidget(self._module_topic_panel)
-            bottom_splitter.setSizes([600, 400])
+            # 3:1 width ratio via stretch
+            bottom_layout.addWidget(self.detail_panel, 3)
+            bottom_layout.addWidget(self.anchor_impact_panel, 1)
 
             right_splitter.addWidget(self.web_view)
-            right_splitter.addWidget(bottom_splitter)
+            right_splitter.addWidget(bottom_widget)
             right_splitter.setSizes([700, 300])
 
             main_splitter.addWidget(left)
@@ -298,16 +180,12 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
 
             # Connections
             self.detail_panel.anchorClicked.connect(self._open_editor_link)
+            self.anchor_impact_panel.anchorClicked.connect(self._open_editor_link)
             self.nav_list.itemSelectionChanged.connect(self._on_selection_changed)
             self.nav_list.setContextMenuPolicy(qt.Qt.ContextMenuPolicy.CustomContextMenu)
             self.nav_list.customContextMenuRequested.connect(self._on_list_context_menu)
             self._mode_combo.currentIndexChanged.connect(self._on_view_mode_changed)
-            # Debounce filter input: only rebuild list 200 ms after the last keystroke.
-            self._filter_timer = qt.QTimer(self)
-            self._filter_timer.setSingleShot(True)
-            self._filter_timer.setInterval(200)
-            self._filter_timer.timeout.connect(self._populate_list)
-            self._filter_edit.textChanged.connect(self._filter_timer.start)
+            self._filter_edit.textChanged.connect(self._populate_list)
             self._clear_btn.clicked.connect(self._clear_expansion)
 
         # -------------------------------------------------------------------
@@ -324,35 +202,10 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             metadata_map = metadata_from_graph_index(graph_index)
             self.set_graph_index(graph_index, metadata_map)
 
-        def apply_delta(self, delta: dict[str, Any], scan_data: dict[str, Any]) -> bool:
-            if not isinstance(delta, dict) or not isinstance(scan_data, dict):
-                return False
-            mode = str(delta.get("mode") or "").strip().lower()
-            if mode in {"full", "full-fallback"}:
-                return False
-
-            affected_modules = set(str(m) for m in (delta.get("affected_modules") or []) if str(m))
-            should_render = bool(
-                self._selected_module_keys.intersection(affected_modules)
-                or self.expanded_modules.intersection(affected_modules)
-            )
-
-            previous_selected = set(self._selected_module_keys)
-            self.set_scan_data(scan_data)
-            self._selected_module_keys = {
-                key for key in previous_selected if key in (self.graph_index.get("modules") or {})
-            }
-
-            if should_render:
-                self.render_current()
-            return True
-
         def set_graph_index(self, graph_index: dict[str, Any], metadata_map: dict[str, Any]) -> None:
             self.graph_index  = graph_index
             self.metadata_map = metadata_map
             module_map = graph_index.get("modules") or {}
-            # Rebuild display units once when graph_index changes.
-            self._display_units = build_display_units(module_map)
             self.expanded_modules     = {m for m in self.expanded_modules     if m in module_map}
             self._selected_module_keys = {m for m in self._selected_module_keys if m in module_map}
             self._populate_list()
@@ -378,7 +231,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             self.nav_list.clear()
 
             module_map = self.graph_index.get("modules") or {}
-            display_units = self._display_units
+            display_units = build_display_units(module_map)
             first_item = None
             for unit in display_units:
                 pub, sub = unit.pub_sub_counts(module_map)
@@ -443,7 +296,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
         def _render_selected_units(self, anchor_keys: list[str]) -> None:
             """Render the active view mode for the selected DisplayUnits."""
             module_map = self.graph_index.get("modules") or {}
-            all_units  = self._display_units
+            all_units  = build_display_units(module_map)
             unit_by_key = {u.anchor_module: u for u in all_units}
             selected_units: list[DisplayUnit] = []
             for k in anchor_keys:
@@ -469,6 +322,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
                     payload["node_index"],
                     payload.get("edge_index", {}),
                     payload["details_html"],
+                    "",
                 )
                 return
 
@@ -476,31 +330,35 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
                 focus = anchor_keys[0] if anchor_keys else None
                 payload = _builder.build_impact(self.graph_index, selected_modules=[focus] if focus else None)
                 if focus and len(selected_units) == 1:
-                    main_html = render_display_unit_detail(selected_units[0], module_map)
+                    main_html, impact_html = render_display_unit_detail_split(selected_units[0], module_map)
                 else:
-                    main_html = payload["details_html"]
+                    main_html  = payload["details_html"]
+                    impact_html = ""
                 self._set_graph(
                     payload["code"],
                     payload["node_index"],
                     payload.get("edge_index", {}),
                     main_html,
+                    impact_html,
                 )
                 return
 
             # Default: Sequence
             payload = _builder.build_sequence(self.graph_index, selected_units)
             if len(selected_units) == 1:
-                main_html = render_display_unit_detail(selected_units[0], module_map)
+                main_html, impact_html = render_display_unit_detail_split(selected_units[0], module_map)
             else:
-                main_html = payload["details_html"]
+                main_html  = payload["details_html"]
+                impact_html = ""
             self._set_graph(
                 payload["code"],
                 payload["node_index"],
                 payload.get("edge_index", {}),
                 main_html,
+                impact_html,
             )
 
-        def _set_graph(self, code: str, node_index: dict, edge_index: dict | None, detail_html: str) -> None:
+        def _set_graph(self, code: str, node_index: dict, edge_index: dict | None, detail_html: str, impact_html: str = "") -> None:
             self._active_node_index = node_index or {}
             html = _html.render_interactive_mermaid_html(
                 code,
@@ -509,6 +367,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             )
             self.web_view.setHtml(html)
             self.detail_panel.setHtml(detail_html)
+            self.anchor_impact_panel.setHtml(impact_html if impact_html else "")
 
         def _render_temporary_graph(self) -> None:
             payload = _builder.build_hierarchical(
@@ -527,6 +386,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
                 payload["node_index"],
                 payload.get("edge_index", {}),
                 detail_html,
+                "",
             )
 
         # -------------------------------------------------------------------
@@ -538,12 +398,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             self._selected_module_keys = set(keys)
             if keys:
                 self._render_selected_units(keys)
-                # Populate module topic panel for primary selected module
-                primary = keys[0]
-                self._module_topic_panel.load_module(primary, self.graph_index)
                 return
-            self._module_topic_panel.clear()
-            self._module_topic_panel.hide()
             self._render_selected_units([])
 
         def _on_view_mode_changed(self) -> None:
@@ -579,6 +434,7 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
                     meta,
                 )
             )
+            self.anchor_impact_panel.setHtml("")
 
         def request_node_menu(self, data: dict) -> None:
             entity_type = data.get("entity_type")
@@ -590,7 +446,6 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
             copy_action   = menu.addAction("이름 복사")
             expand_action = menu.addAction("표시 확장") if entity_type == "module" else None
             impact_action = menu.addAction("영향도 분석") if entity_type == "module" else None
-            rename_action = menu.addAction("토픽 이름 변경") if entity_type == "topic" else None
             action = menu.exec(qt.QCursor.pos())
             if action == copy_action:
                 qt.copy_text_to_clipboard(copy_text)
@@ -606,31 +461,6 @@ def create_modules_pane(qt: "SimpleNamespace", repo_root: Path):
                 )
                 self._selected_module_keys = {entity_key}
                 self._render_selected_units([entity_key])
-            elif rename_action and action == rename_action and entity_key:
-                self._open_rename_dialog(str(entity_key))
-
-        def _show_topic_rename_panel(self, topic_expr: str) -> None:
-            """Show the module topic panel with inline rename loaded for *topic_expr*."""
-            self._module_topic_panel.load_topic_directly(topic_expr, self.graph_index)
-
-        def _open_rename_dialog(self, topic_expr: str | None = None) -> None:
-            """Show inline rename panel (called from node context menu with a topic key)."""
-            if topic_expr:
-                self._show_topic_rename_panel(topic_expr)
-
-        def show_rename_for_topic(self, topic_expr: str | None = None) -> None:
-            """Called by bridge/main window to show inline rename for a topic."""
-            if topic_expr:
-                self._show_topic_rename_panel(topic_expr)
-
-        def _on_rename_applied(self, report: dict) -> None:
-            """Bubble rename completion signal to the main window."""
-            self.renameApplied.emit(report)
-
-        def handle_topic_rename_request(self, data: dict) -> dict[str, Any] | None:
-            topic_key = str((data or {}).get("topic_key") or "").strip()
-            self._open_rename_dialog(topic_key or None)
-            return None
 
         def _open_editor_link(self, url) -> None:
             if url.scheme() != "editorlink":
