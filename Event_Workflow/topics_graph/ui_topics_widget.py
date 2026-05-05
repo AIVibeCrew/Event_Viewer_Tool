@@ -13,6 +13,7 @@ This class is intentionally decoupled from ModulesPane; they share no
 """
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from types import SimpleNamespace
 from .mermaid_topics import TopicDiagramBuilder, metadata_from_graph_index
 from .graph_builder import TopicGraphBuilder
+from ..topic_refactor.ui_inline_rename_panel import create_inline_rename_panel
 
 # View-mode constants (Topics-specific)
 VIEW_FLOWCHART = "flowchart"
@@ -32,6 +34,13 @@ SYSTEM_OVERVIEW_ITEM = "🌟 [Topic Flow Overview]"
 # Minimum number of topics that must share a prefix before they are grouped, and maximum prefix depth to consider for grouping (to avoid over-nesting).
 _GROUP_MIN = 2
 _GROUP_MAX_DEPTH = 4
+_TOPIC_EXPR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+
+def _is_valid_identifier(name: str) -> bool:
+    return bool(re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", str(name or "")))
+
+
 
 
 def _temporary_graph_seed(
@@ -113,6 +122,15 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
     _topic_html = TopicHtmlRenderer(_html)
     _builder = TopicDiagramBuilder(_topic_html)
     _graph_builder = TopicGraphBuilder()
+    if __package__ in {None, ""}:
+        from Event_Workflow.settings_widget.setting.cach_helper import CacheManager
+        from Event_Workflow.settings_widget.setting.scan_pipeline import ScanPipeline
+    else:
+        from ..settings_widget.setting.cach_helper import CacheManager
+        from ..settings_widget.setting.scan_pipeline import ScanPipeline
+    _ew_dir = repo_root / "tools" / "user_interface_tool" / "Event_Workflow"
+
+    TopicRenamePanel = create_inline_rename_panel(qt, repo_root, _ew_dir)
 
     # -----------------------------------------------------------------------
 
@@ -123,9 +141,13 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
         _ROLE_KIND  = qt.Qt.ItemDataRole.UserRole + 1
         _ROLE_GROUP = qt.Qt.ItemDataRole.UserRole + 2   # list of topic names in a group
 
+        renameApplied = qt.pyqtSignal(dict)
+
         def __init__(self, bridge, parent: Any = None) -> None:
             super().__init__(parent)
             self._bridge = bridge
+            self._cache_mgr = CacheManager(_ew_dir, repo_root)
+            self._pipeline = ScanPipeline(repo_root, self._cache_mgr)
             self.graph_index: dict[str, Any] = {}
             self.metadata_map: dict[str, Any] = {}
             self.topic_health_by_topic: dict[str, list[dict[str, Any]]] = {}
@@ -135,6 +157,8 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             self._selected_topic_key: str | None = None
             # Map of currently rendered group keys → member topics (updated in _populate_list)
             self._group_map: dict[str, list[str]] = {}
+            # Cached prefix-group result — recomputed only when graph_index changes.
+            self._group_cache: dict[str, list[str]] = {}
             self._build_ui()
 
         # -------------------------------------------------------------------
@@ -188,13 +212,17 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             self._auto_cb.setChecked(True)
             btn_row.addWidget(self._clear_btn)
             btn_row.addWidget(self._auto_cb)
+            btn_row.addStretch()
             left_lyt.addLayout(btn_row)
 
-            # ---- Right panel (diagram + detail) ----
+            # ---- Right panel (diagram + detail + rename) ----
             right_splitter = qt.QSplitter(qt.Qt.Orientation.Vertical)
             self.web_view = qt.QWebEngineView()
             self.web_view.setStyleSheet("background-color:#1e1e1e;")
             self.web_view.setContextMenuPolicy(qt.Qt.ContextMenuPolicy.NoContextMenu)
+
+            # Bottom: detail panel (left 1/2) + inline rename panel (right 1/2)
+            bottom_splitter = qt.QSplitter(qt.Qt.Orientation.Horizontal)
 
             self.detail_panel = qt.QTextBrowser()
             self.detail_panel.setStyleSheet(
@@ -203,8 +231,16 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             )
             self.detail_panel.setOpenExternalLinks(False)
 
+            self._rename_panel = TopicRenamePanel()
+            self._rename_panel.hide()
+            self._rename_panel.renameApplied.connect(self._on_rename_applied)
+
+            bottom_splitter.addWidget(self.detail_panel)
+            bottom_splitter.addWidget(self._rename_panel)
+            bottom_splitter.setSizes([600, 400])
+
             right_splitter.addWidget(self.web_view)
-            right_splitter.addWidget(self.detail_panel)
+            right_splitter.addWidget(bottom_splitter)
             right_splitter.setSizes([700, 300])
 
             main_splitter.addWidget(left)
@@ -221,7 +257,12 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             self.nav_list.setContextMenuPolicy(qt.Qt.ContextMenuPolicy.CustomContextMenu)
             self.nav_list.customContextMenuRequested.connect(self._on_list_context_menu)
             self._mode_combo.currentIndexChanged.connect(self._on_view_mode_changed)
-            self._filter_edit.textChanged.connect(self._populate_list)
+            # Debounce filter input: only rebuild list 200 ms after the last keystroke.
+            self._filter_timer = qt.QTimer(self)
+            self._filter_timer.setSingleShot(True)
+            self._filter_timer.setInterval(200)
+            self._filter_timer.timeout.connect(self._populate_list)
+            self._filter_edit.textChanged.connect(self._filter_timer.start)
             self._clear_btn.clicked.connect(self._clear_expansion)
 
         # -------------------------------------------------------------------
@@ -240,11 +281,42 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             )
             self.set_graph_index(graph_index)
 
+        def apply_delta(self, delta: dict[str, Any], scan_data: dict[str, Any]) -> bool:
+            if not isinstance(delta, dict) or not isinstance(scan_data, dict):
+                return False
+            mode = str(delta.get("mode") or "").strip().lower()
+            if mode in {"full", "full-fallback"}:
+                return False
+
+            affected_topics = set(str(t) for t in (delta.get("affected_topics") or []) if str(t))
+            affected_modules = set(str(m) for m in (delta.get("affected_modules") or []) if str(m))
+
+            selected_topics = set(self._selected_topic_keys())
+            should_render = bool(
+                selected_topics.intersection(affected_topics)
+                or self.expanded_topics.intersection(affected_topics)
+                or self.expanded_modules.intersection(affected_modules)
+            )
+
+            previous_topic = self._selected_topic_key
+            self.set_scan_data(scan_data)
+
+            if previous_topic and previous_topic in (self.graph_index.get("topics") or {}):
+                self._selected_topic_key = previous_topic
+            elif previous_topic and previous_topic in affected_topics and not (self.graph_index.get("topics") or {}).get(previous_topic):
+                self._selected_topic_key = None
+
+            if should_render:
+                self.render_current()
+            return True
+
         def set_graph_index(self, graph_index: dict[str, Any]) -> None:
             self.graph_index = graph_index
             self.metadata_map = metadata_from_graph_index(graph_index)
             topic_map = graph_index.get("topics") or {}
             module_map = graph_index.get("modules") or {}
+            # Rebuild prefix group cache once when graph_index changes.
+            self._group_cache = _topic_prefix_groups(sorted(topic_map.keys()))
             self.expanded_topics  = {t for t in self.expanded_topics  if t in topic_map}
             self.expanded_modules = {m for m in self.expanded_modules if m in module_map}
             if self._selected_topic_key not in topic_map:
@@ -285,8 +357,8 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             topic_map = self.graph_index.get("topics") or {}
             all_topics = sorted(topic_map.keys())
 
-            # Build prefix groups
-            groups = _topic_prefix_groups(all_topics)
+            # Build prefix groups from cache (recomputed only on set_graph_index)
+            groups = self._group_cache if self._group_cache else _topic_prefix_groups(all_topics)
 
             # Order: groups alphabetically by their key
             for group_key in sorted(groups.keys()):
@@ -514,9 +586,18 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             if selected:
                 self._selected_topic_key = selected[0]
                 self._render_topic_view_multi(selected)
+                # Show inline rename panel for primary selected topic
+                primary = selected[0]
+                if primary in (self.graph_index.get("topics") or {}):
+                    self._rename_panel.load_topic(primary, self.graph_index)
+                else:
+                    self._rename_panel.clear()
+                    self._rename_panel.hide()
             else:
                 self._selected_topic_key = None
                 self._render_overview()
+                self._rename_panel.clear()
+                self._rename_panel.hide()
 
         def _on_view_mode_changed(self) -> None:
             self._view_mode = str(self._mode_combo.currentData())
@@ -554,6 +635,16 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
                     meta,
                 )
             )
+            # Sync rename panel when a topic node is focused in the graph.
+            entity_type = (data or {}).get("entity_type")
+            entity_key = (data or {}).get("entity_key")
+            if (
+                entity_type == "topic"
+                and isinstance(entity_key, str)
+                and entity_key
+                and entity_key in (self.graph_index.get("topics") or {})
+            ):
+                self._rename_panel.load_topic(entity_key, self.graph_index)
 
         def request_node_menu(self, data: dict) -> None:
             entity_type = data.get("entity_type")
@@ -567,6 +658,7 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
             copy_action   = menu.addAction("이름 복사")
             expand_action = menu.addAction("표시 확장") if can_expand else None
             impact_action = menu.addAction("영향도 분석") if is_module else None
+            rename_action = menu.addAction("토픽 이름 변경") if entity_type == "topic" else None
             action = menu.exec(qt.QCursor.pos())
             if action == copy_action:
                 qt.copy_text_to_clipboard(copy_text)
@@ -592,6 +684,26 @@ def create_topics_pane(qt: "SimpleNamespace", repo_root: Path):
                     payload.get("edge_index", {}),
                     detail,
                 )
+            elif rename_action and action == rename_action:
+                if entity_key and entity_key in (self.graph_index.get("topics") or {}):
+                    self._rename_panel.load_topic(str(entity_key), self.graph_index)
+                # If entity_key is not in topics (or is None), do nothing –
+                # the user must select a topic in the nav list first.
+
+        def _open_rename_dialog(self) -> None:
+            """Show inline rename panel for the currently selected topic (if any)."""
+            topic = self._selected_topic_key
+            if topic and topic in (self.graph_index.get("topics") or {}):
+                self._rename_panel.load_topic(topic, self.graph_index)
+
+        def show_rename_for_topic(self, topic_expr: str | None = None) -> None:
+            """Load *topic_expr* into the inline rename panel (called by bridge/main window)."""
+            if topic_expr:
+                self._rename_panel.load_topic(topic_expr, self.graph_index)
+
+        def _on_rename_applied(self, report: dict) -> None:
+            """Bubble rename completion signal to the main window."""
+            self.renameApplied.emit(report)
 
         def _open_editor_link(self, url) -> None:
             if url.scheme() != "editorlink":

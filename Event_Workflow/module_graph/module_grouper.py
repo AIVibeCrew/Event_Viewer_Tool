@@ -30,16 +30,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..settings_widget.setting.cach_helper import (
-    Classifier,
-    ROLE_CONTROLLER,
-    ROLE_MANAGEMENT,
-    ROLE_MODEL,
-    ROLE_OTHER,
-    ROLE_SERVICE,
-    ROLE_TOPIC,
-    ROLE_VIEW,
-)
+from ..settings_widget.setting.cach_helper import Classifier
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -137,23 +129,32 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
     """
     # ---- Step 1: classify all modules --------------------------------
     # Step 1: Builder가 분류해둔 Role에 따라 분류
+    controller_role = Classifier.type_name("controller")
+    management_role = Classifier.type_name("management")
+    model_role = Classifier.type_name("model")
+    other_role = Classifier.type_name("other")
+    service_role = Classifier.type_name("service")
+    view_role = Classifier.type_name("view")
+    topic_role = Classifier.type_name("topic")
+
     by_role: dict[str, list[str]] = {
-        ROLE_CONTROLLER: [], ROLE_MODEL: [], ROLE_SERVICE: [],
-        ROLE_MANAGEMENT: [], ROLE_VIEW: [], "Other": [], "Topic": []
+        controller_role: [], model_role: [], service_role: [],
+        management_role: [], view_role: [], other_role: [], topic_role: []
     }
     for mname, info in module_map.items():
-        role = info.get("role", "Other")
-        if role in by_role: by_role[role].append(mname)
+        role = Classifier.normalize_role_text(info.get("role"))
+        if role in by_role:
+            by_role[role].append(mname)
 
     # ---- Step 2: create anchor display units (controller + management only)
     units: dict[str, DisplayUnit] = {}
-    for mname in by_role[ROLE_CONTROLLER]:
-        units[mname] = DisplayUnit(mname, ROLE_CONTROLLER)
-    for mname in by_role[ROLE_MANAGEMENT]:
-        units[mname] = DisplayUnit(mname, ROLE_MANAGEMENT)
+    for mname in by_role[controller_role]:
+        units[mname] = DisplayUnit(mname, controller_role)
+    for mname in by_role[management_role]:
+        units[mname] = DisplayUnit(mname, management_role)
 
     # ---- Step 3: assign VIEW modules --------------------------------
-    for view_mod in by_role[ROLE_VIEW]:
+    for view_mod in by_role[view_role]:
         pkg = _namespace(view_mod)
         target = _find_controller_in_ns(pkg, units) or _find_management_in_ns(pkg, units)
         if target:
@@ -162,7 +163,7 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
     # ---- Step 3.5: assign MODEL modules ------------------------------
     model_pending_service: dict[str, str] = {}
 
-    for model_mod in by_role[ROLE_MODEL]:
+    for model_mod in by_role[model_role]:
         pkg = _namespace(model_mod)
         target = _find_controller_in_ns(pkg, units)
         if not target:
@@ -174,7 +175,7 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
             model_entry = module_map.get(model_mod, {})
             best_svc: str | None = None
             best_count = 0
-            for svc_mod in by_role[ROLE_SERVICE]:
+            for svc_mod in by_role[service_role]:
                 svc_entry = module_map.get(svc_mod, {})
                 count = _shared_topic_count(model_entry, svc_entry)
                 if count > best_count:
@@ -184,11 +185,11 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
                 model_pending_service[model_mod] = best_svc
 
     # ---- Step 4: assign SERVICE modules ------------------------------
-    for svc_mod in by_role[ROLE_SERVICE]:
+    for svc_mod in by_role[service_role]:
         svc_entry = module_map.get(svc_mod, {})
         ctrl_units = [
             u for u in units.values()
-            if u.role == ROLE_CONTROLLER
+            if u.role == controller_role
             and _shared_topic_count(svc_entry, _combined_entry(u, module_map)) > 0
         ]
         
@@ -220,7 +221,7 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
     # ---- Step 5: sort -----------------------------------------------
     # Priority: Controller > Management; within role by impact desc, then name asc
     def _sort_key(u: DisplayUnit) -> tuple:
-        order = {ROLE_CONTROLLER: 0, ROLE_MANAGEMENT: 1}.get(u.role, 2)
+        order = {controller_role: 0, management_role: 1}.get(u.role, 2)
         return (order, -u.total_impact(module_map), u.anchor_module.lower())
 
     return sorted(units.values(), key=_sort_key)
@@ -232,7 +233,8 @@ def build_display_units(module_map: dict[str, Any]) -> list["DisplayUnit"]:
 
 def _find_controller_in_ns(ns: str, units: dict[str, "DisplayUnit"]) -> "DisplayUnit | None":
     """Find the best-matched controller display unit in the given namespace."""
-    matches = [u for u in units.values() if u.role == ROLE_CONTROLLER and _namespace(u.anchor_module) == ns]
+    controller_role = Classifier.type_name("controller")
+    matches = [u for u in units.values() if u.role == controller_role and _namespace(u.anchor_module) == ns]
     if not matches:
         return None
     return max(matches, key=lambda u: len(u.members))
@@ -240,7 +242,8 @@ def _find_controller_in_ns(ns: str, units: dict[str, "DisplayUnit"]) -> "Display
 
 def _find_management_in_ns(ns: str, units: dict[str, "DisplayUnit"]) -> "DisplayUnit | None":
     """Find the best-matched management display unit in the given namespace."""
-    matches = [u for u in units.values() if u.role == ROLE_MANAGEMENT and _namespace(u.anchor_module) == ns]
+    management_role = Classifier.type_name("management")
+    matches = [u for u in units.values() if u.role == management_role and _namespace(u.anchor_module) == ns]
     if not matches:
         return None
     return max(matches, key=lambda u: len(u.members))
@@ -266,12 +269,6 @@ def _combined_entry(unit: "DisplayUnit", module_map: dict[str, Any]) -> dict[str
 
 
 __all__ = [
-    "ROLE_CONTROLLER",
-    "ROLE_MANAGEMENT",
-    "ROLE_MODEL",
-    "ROLE_OTHER",
-    "ROLE_SERVICE",
-    "ROLE_VIEW",
     "DisplayUnit",
     "build_display_units",
 ]

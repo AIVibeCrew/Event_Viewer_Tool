@@ -4,11 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from .cach_helper import Classifier
-from .scan_pipeline import ClassificationScriptManager
+from .scan_controller import create_scan_controller
 
 
 def create_modules_tab(parent):
     qt = parent.qt
+    ScanController = create_scan_controller(qt)
 
     class ModulesTab(qt.QObject):
         classifyScriptChanged = qt.pyqtSignal(dict)
@@ -21,8 +22,12 @@ def create_modules_tab(parent):
             self.ui = getattr(parent, "ui", None)
             self.module_widgets = []
             self._suspend_autosave = False
+            self._scan_controller = ScanController(self)
             self.widget = qt.QWidget()
             self._build_ui()
+            self._scan_controller.scanFinished.connect(self._on_scan_finished)
+            self._scan_controller.scanFailed.connect(self._on_scan_failed)
+            self._scan_controller.scanStateChanged.connect(self._on_scan_state_changed)
 
         def _build_ui(self) -> None:
             layout = qt.QVBoxLayout(self.widget)
@@ -266,7 +271,7 @@ def create_modules_tab(parent):
             self.classify_main_editor.setPlainText(current + "\n" + line if current else line)
 
         def build_script_json_from_editor(self) -> dict:
-            parsed = ClassificationScriptManager.parse_script_texts(
+            parsed = Classifier.parse_script_texts(
                 self.classify_main_editor.toPlainText(),
                 self.classify_defaults_editor.toPlainText(),
             )
@@ -329,27 +334,40 @@ def create_modules_tab(parent):
             self.modules_table.resizeColumnsToContents()
 
         def request_scan(self, force_full_rebuild: bool = False) -> None:
+            if self._scan_controller.is_running():
+                self.statusMessage.emit("이미 스캔이 실행 중입니다")
+                return
+
             self.statusMessage.emit("스캔 중...")
-            self.parent.scan_btn.setEnabled(False)
-            self.parent.full_rebuild_btn.setEnabled(False)
             try:
                 if not self.save_classify_scripts(show_status=False):
                     return
-                data = self.parent.pipeline.load_or_scan(
-                    custom_paths=self.parent.current_scan_roots,
+                started = self._scan_controller.start_scan(
+                    pipeline=self.parent.pipeline,
+                    scan_roots=self.parent.current_scan_roots,
                     force_full_rebuild=force_full_rebuild,
                 )
-                self.parent.current_scan_data = data
-                self.populate_modules_table()
-                self.scanCompleted.emit(dict(data))
-                module_count = len((data.get("module_graph") or {}).get("modules") or {})
-                mode = (data.get("scan_state") or {}).get("mode") or "unknown"
-                self.statusMessage.emit(f"스캔 완료: {module_count}개 모듈 ({mode})")
+                if not started:
+                    self.statusMessage.emit("이미 스캔이 실행 중입니다")
             except Exception as exc:
-                self.statusMessage.emit(f"스캔 오류: {exc}")
-            finally:
-                self.parent.scan_btn.setEnabled(True)
-                self.parent.full_rebuild_btn.setEnabled(True)
+                self.statusMessage.emit(f"스캔 시작 오류: {exc}")
+
+        @qt.qt_slot(dict)
+        def _on_scan_finished(self, data: dict) -> None:
+            self.parent.current_scan_data = dict(data or {})
+            self.populate_modules_table()
+            self.scanCompleted.emit(dict(data or {}))
+            module_count = len(((data or {}).get("module_graph") or {}).get("modules") or {})
+            mode = ((data or {}).get("scan_state") or {}).get("mode") or "unknown"
+            self.statusMessage.emit(f"스캔 완료: {module_count}개 모듈 ({mode})")
+
+        @qt.qt_slot(str)
+        def _on_scan_failed(self, error_message: str) -> None:
+            self.statusMessage.emit(f"스캔 오류: {error_message}")
+
+        @qt.qt_slot(bool)
+        def _on_scan_state_changed(self, running: bool) -> None:
+            self.parent.scan_btn.setEnabled(not running)
+            self.parent.full_rebuild_btn.setEnabled(not running)
 
     return ModulesTab(parent)
-

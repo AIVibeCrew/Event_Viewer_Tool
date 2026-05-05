@@ -7,6 +7,7 @@ from typing import Any
 
 from .setting.cach_helper import CacheManager
 from .setting.scan_pipeline import ScanPipeline
+from .setting.settings_repository import SettingsRepository
 from .setting.ui_modules_tab import create_modules_tab
 from .setting.ui_node_design import create_node_design_tab
 from .setting.ui_paths_tab import create_paths_tab
@@ -25,15 +26,17 @@ def create_settings_dialog(qt: "SimpleNamespace", repo_root: Path):
             self.ew_dir = Path(__file__).resolve().parent.parent
             self.cache_mgr = CacheManager(self.ew_dir, repo_root)
             self.repo_root = repo_root
+            self.settings_repo = SettingsRepository(self.repo_root, self.cache_mgr.settings_file)
 
-            saved_paths, _saved_overrides, saved_script, saved_classify_info, saved_path_rules = self.cache_mgr.load_settings()
-            self.current_scan_roots = saved_paths
-            self.classify_script_json = saved_script
-            self.classify_info_json = saved_classify_info
-            self.path_rules_text = saved_path_rules
+            saved_bundle = self.settings_repo.load_bundle()
+            self.current_scan_roots = list(saved_bundle.scan_paths)
+            self.module_role_overrides = dict(saved_bundle.module_role_overrides)
+            self.classify_script_json = dict(saved_bundle.classify_script)
+            self.classify_info_json = dict(saved_bundle.classify_info)
+            self.path_rules_text = saved_bundle.path_rules
             self.current_scan_data: dict[str, Any] = {}
 
-            self.pipeline = ScanPipeline(repo_root, self.cache_mgr, saved_script)
+            self.pipeline = ScanPipeline(repo_root, self.cache_mgr, self.classify_script_json)
 
             self.setWindowTitle("Event Workflow - Scanner Settings")
             self.resize(1200, 780)
@@ -64,12 +67,12 @@ def create_settings_dialog(qt: "SimpleNamespace", repo_root: Path):
             )
 
         def _save_settings(self) -> None:
-            self.cache_mgr.save_settings(
-                self.current_scan_roots,
-                {},
-                self.classify_script_json,
-                self.classify_info_json,
-                self.path_rules_text,
+            self.settings_repo.save_bundle(
+                scan_paths=self.current_scan_roots,
+                module_role_overrides=self.module_role_overrides,
+                classify_script=self.classify_script_json,
+                classify_info=self.classify_info_json,
+                path_rules=self.path_rules_text,
             )
 
         def _set_status(self, message: str) -> None:
