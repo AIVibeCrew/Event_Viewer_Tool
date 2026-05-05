@@ -1,0 +1,166 @@
+{
+  "scan_paths": [
+    "extended_features",
+    "client",
+    "client/core/preview_cache/preview_cache_service.py"
+  ],
+  "module_role_overrides": {},
+  "classify_script": {
+    "direct_paths": {
+      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_date_format.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_generic.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_namelist_panel/parameter_panel_namelist.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_prefix.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/tab_sub_parameter.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/extended_features/ESF_company/ui/company_parameter_panel.py": "View(plugin)",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/property/group_3/group_3_AI_rename.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/property/group_1/group_1_metadata.py": "View",
+      "C:/Users/user/Documents/github/turbo-system/client/ui/main_window.py": "View"
+    },
+    "name_keywords": {
+      "__init__.py": "exclude",
+      "*.history.py": "exclude",
+      "pycache": "exclude",
+      "__pycache__": "exclude",
+      ".venv": "exclude",
+      "venv": "exclude",
+      ".env": "exclude",
+      ".git": "exclude",
+      ".tox": "exclude",
+      ".mypy_cache": "exclude",
+      ".pytest_cache": "exclude",
+      "node_modules": "exclude",
+      "service": "Service",
+      "sub_dialog_": "View",
+      "servic_*.py": "Service"
+    },
+    "path_patterns": {},
+    "plugin_path_patterns": [
+      "*/extended_features/**",
+      "extended_features/**"
+    ],
+    "defaults": {
+      "_dialog": "View",
+      "_view": "View",
+      "_controller": "Controller",
+      "topics": "Topic",
+      "_model": "Model",
+      "_service": "Service",
+      "_manager": "Management",
+      "_management": "Management"
+    },
+    "types": [
+      "Controller",
+      "Management",
+      "Model",
+      "Other",
+      "Service",
+      "Topic",
+      "View",
+      "event"
+    ]
+  },
+  "classify_info": {
+    "Controller": {
+      "label": "Controller",
+      "nav_tag": "C",
+      "mermaid_class": "controller",
+      "node_shape": "hexagon",
+      "color": "#f5a910",
+      "stroke_color": "#ffeecd",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "event": {
+      "label": "event",
+      "nav_tag": "Evt",
+      "mermaid_class": "event",
+      "node_shape": "rect",
+      "detail_css_class": "event",
+      "color": "#fdffa1",
+      "stroke_color": "#d4d4d4",
+      "text_color": "#000000",
+      "font_size": "14px"
+    },
+    "Management": {
+      "label": "Management",
+      "nav_tag": "Mgr",
+      "mermaid_class": "management",
+      "node_shape": "rect",
+      "color": "#2e518e",
+      "stroke_color": "#2e518e",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "Model": {
+      "label": "Model",
+      "nav_tag": "M",
+      "mermaid_class": "model",
+      "node_shape": "subroutine",
+      "detail_css_class": "model",
+      "color": "#c50d2b",
+      "stroke_color": "#ff9bb0",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "Other": {
+      "label": "Other",
+      "nav_tag": "?",
+      "mermaid_class": "module",
+      "node_shape": "rect",
+      "color": "#1f4b99",
+      "stroke_color": "#8ab4ff",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "Service": {
+      "label": "Service",
+      "nav_tag": "S",
+      "mermaid_class": "service",
+      "node_shape": "rect",
+      "detail_css_class": "service",
+      "color": "#cad71c",
+      "stroke_color": "#ffffba",
+      "text_color": "#000000",
+      "font_size": "14px"
+    },
+    "Topic": {
+      "label": "Topic",
+      "nav_tag": "T",
+      "mermaid_class": "topic",
+      "node_shape": "rect",
+      "detail_css_class": "topic",
+      "color": "#2f6b3a",
+      "stroke_color": "#9be59e",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "View": {
+      "label": "View",
+      "nav_tag": "V",
+      "mermaid_class": "view",
+      "node_shape": "rect",
+      "detail_css_class": "view",
+      "color": "#6a4c93",
+      "stroke_color": "#6a4c93",
+      "text_color": "#ffffff",
+      "font_size": "14px"
+    },
+    "state": {
+      "issue": {
+        "text_color": "#c50d2b",
+        "font_size": "14px"
+      },
+      "plugin": {
+        "stroke_color": "#361169",
+        "font_size": "14px"
+      },
+      "selected": {
+        "color": "#ffd700",
+        "stroke_color": "#aaaaff",
+        "font_size": "14px"
+      }
+    }
+  },
+  "path_rules": "*__init__.py\n.venv\ndosc_hub_3/\n__pycache__/\n"
+}

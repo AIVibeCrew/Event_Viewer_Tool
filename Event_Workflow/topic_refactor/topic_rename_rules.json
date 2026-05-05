@@ -1,0 +1,8 @@
+{
+  "rules": [
+    {
+      "old": "Topics.OLD_DOMAIN.OLD_TOPIC",
+      "new": "Topics.NEW_DOMAIN.NEW_TOPIC"
+    }
+  ]
+}
