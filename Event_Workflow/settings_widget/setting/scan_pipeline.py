@@ -15,13 +15,16 @@ from typing import Any
 from collections import defaultdict
 from datetime import datetime
 from dataclasses import asdict, dataclass
+from ..settings_schema.workflow_settings import classify_module_role
+from ..settings_schema.workflow_settings import classify_script_available_types
+from ..settings_schema.workflow_settings import normalize_classify_script_payload
+from ..settings_schema.workflow_settings import parse_classify_script_texts
 
 from .cach_helper import (
     CacheManager,
     Classifier,
     build_default_classify_script,
     classify_module,
-    normalize_classify_script,
 )
 from .sqlite_repository import ScanRepository
 
@@ -37,189 +40,6 @@ TOPICS_FILE = CLIENT_ROOT / "event" / "topics.py"
 TOPIC_EXPR_PATTERN = re.compile(r"Topics\.[A-Za-z0-9_.]+")
 
 
-class ClassificationScriptManager:
-    """Script-driven classifier with priority:
-    direct path > keyword > path pattern > default suffix.
-    """
-
-    _ASSIGN_RE = re.compile(r'^\s*"?([^"=]+?)"?\s*=\s*\[\s*([^\]]+?)\s*\]\s*$')
-    _KEY_RE = re.compile(r'^\s*key\s+"?([^"=]+?)"?\s*=\s*\[\s*([^\]]+?)\s*\]\s*$', re.IGNORECASE)
-    _KEY_PLAIN_RE = re.compile(r'^\s*key\s+"?([^"=]+?)"?\s*=\s*([^\s#]+)\s*$', re.IGNORECASE)
-
-    def __init__(self, repo_root: Path, script_json: dict[str, Any] | None = None) -> None:
-        self.repo_root = repo_root
-        self.script_json = self._normalize_script_json(script_json or {})
-
-    @staticmethod
-    def _normalize_sep(value: str) -> str:
-        return str(value).strip().replace("\\", "/")
-
-    def _normalize_script_json(self, data: dict[str, Any]) -> dict[str, Any]:
-        normalized = normalize_classify_script(data)
-        defaults = dict(normalized["defaults"])
-        raw_defaults = normalized.get("defaults") or {}
-        for suffix, role in raw_defaults.items():
-            defaults[str(suffix).strip()] = str(role).strip()
-
-        name_keywords = {"__init__.py": "exclude"}
-        for k, v in dict(normalized.get("name_keywords") or {}).items():
-            kk = str(k).strip().lower()
-            vv = str(v).strip()
-            if kk and vv:
-                name_keywords[kk] = vv
-
-        return {
-            "direct_paths": {
-                self._normalize_sep(self._ensure_absolute_direct_path(str(k).strip())): str(v).strip()
-                for k, v in dict(normalized.get("direct_paths") or {}).items()
-                if str(k).strip() and str(v).strip()
-            },
-            "name_keywords": name_keywords,
-            "path_patterns": {
-                self._normalize_sep(k): str(v).strip()
-                for k, v in dict(normalized.get("path_patterns") or {}).items()
-                if str(k).strip() and str(v).strip()
-            },
-            "defaults": defaults,
-            "types": list(normalized.get("types") or []),
-        }
-
-    def _ensure_absolute_direct_path(self, raw_path: str) -> str:
-        normalized = str(raw_path).strip().replace("/", "\\")
-        candidate = Path(normalized)
-        if candidate.is_absolute():
-            return str(candidate)
-        if any(token in normalized for token in ["*", "?", "["]):
-            return normalized
-        return str((self.repo_root / normalized).resolve())
-
-    def load_script_json(self, script_json: dict[str, Any]) -> None:
-        self.script_json = self._normalize_script_json(script_json)
-
-    def normalize_script_json(self, script_json: dict[str, Any]) -> dict[str, Any]:
-        return self._normalize_script_json(script_json)
-
-    @classmethod
-    def parse_script_texts(
-        cls,
-        classify_script_text: str,
-        defaults_script_text: str,
-    ) -> dict[str, Any]:
-        parsed: dict[str, Any] = {
-            "direct_paths": {},
-            "name_keywords": {},
-            "path_patterns": {},
-            "defaults": dict(build_default_classify_script()["defaults"]),
-            "types": [],
-        }
-
-        for raw_line in (classify_script_text or "").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-
-            key_match = cls._KEY_RE.match(line)
-            if key_match:
-                keyword, role = key_match.groups()
-                parsed["name_keywords"][keyword.strip().lower()] = role.strip()
-                continue
-
-            key_plain_match = cls._KEY_PLAIN_RE.match(line)
-            if key_plain_match:
-                keyword, role = key_plain_match.groups()
-                parsed["name_keywords"][keyword.strip().lower()] = role.strip()
-                continue
-
-            assign_match = cls._ASSIGN_RE.match(line)
-            if not assign_match:
-                continue
-            lhs, role = assign_match.groups()
-            lhs = lhs.strip().replace("\\", "/")
-            role = role.strip()
-            if any(token in lhs for token in ["*", "?", "["]):
-                parsed["path_patterns"][lhs] = role
-            else:
-                parsed["direct_paths"][lhs] = role
-
-        for raw_line in (defaults_script_text or "").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            assign_match = cls._ASSIGN_RE.match(line)
-            if not assign_match:
-                continue
-            suffix, role = assign_match.groups()
-            parsed["defaults"][suffix.strip()] = role.strip()
-
-        auto_types: set[str] = set()
-        for value in parsed["defaults"].values():
-            visible = Classifier.visible_type_name(value)
-            if visible:
-                auto_types.add(visible)
-        for value in parsed["direct_paths"].values():
-            visible = Classifier.visible_type_name(value)
-            if visible:
-                auto_types.add(visible)
-        for value in parsed["name_keywords"].values():
-            visible = Classifier.visible_type_name(value)
-            if visible:
-                auto_types.add(visible)
-        for value in parsed["path_patterns"].values():
-            visible = Classifier.visible_type_name(value)
-            if visible:
-                auto_types.add(visible)
-        parsed["types"] = sorted(auto_types)
-        return parsed
-
-    def classify(self, module_name: str, module_path: str | None = None) -> str:
-        stem = module_name.split(".")[-1].lower() if module_name else ""
-        file_name = Path(module_path).name.lower() if module_path else ""
-        rel_path = self._normalize_sep(module_path or "")
-        abs_path = self._normalize_sep(str((self.repo_root / rel_path).resolve())) if rel_path else ""
-
-        for rule_path, role in self.script_json["direct_paths"].items():
-            normalized_rule = self._normalize_sep(rule_path)
-            if normalized_rule and (
-                normalized_rule == rel_path
-                or normalized_rule == abs_path
-                or rel_path.endswith(normalized_rule)
-            ):
-                return role
-
-        for keyword, role in self.script_json["name_keywords"].items():
-            if keyword and (keyword in stem or keyword in file_name):
-                return role
-
-        for pattern, role in self.script_json["path_patterns"].items():
-            normalized_pattern = self._normalize_sep(pattern)
-            if normalized_pattern and (
-                fnmatch.fnmatch(rel_path, normalized_pattern)
-                or fnmatch.fnmatch(abs_path, normalized_pattern)
-            ):
-                return role
-
-        for suffix, role in self.script_json["defaults"].items():
-            if stem.endswith(str(suffix).lower()):
-                return role
-        return "Other"
-
-    def available_types(self) -> list[str]:
-        values: set[str] = set()
-        for section in ("direct_paths", "name_keywords", "path_patterns", "defaults"):
-            for raw_role in self.script_json.get(section, {}).values():
-                visible = Classifier.visible_type_name(raw_role)
-                if visible:
-                    values.add(visible)
-        for raw_role in self.script_json.get("types", []):
-            visible = Classifier.visible_type_name(raw_role)
-            if visible:
-                values.add(visible)
-        return sorted(values)
-
-
-# ---------------------------------------------------------------------------
-# Dataclasses (from TopicScanner)
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class PublishSite:
@@ -342,7 +162,7 @@ def _ensure_module(
     module_name: str,
     *,
     path: str | None = None,
-    script_manager: ClassificationScriptManager | None = None,
+    script_manager: Classifier | None = None,
 ) -> dict[str, Any]:
     entry = modules.get(module_name)
     if entry is None:
@@ -405,10 +225,42 @@ def _build_topic_indexes_from_module_mapping(
         lambda: {"topic_aliases": set(), "publishers": [], "subscribers": []}
     )
 
-    for module_info in module_mapping.values():
+    for mod_name, module_info in module_mapping.items():
         if not isinstance(module_info, dict):
             continue
-        for site in module_info.get("subscribe_locations") or []:
+
+        sub_locs = list(module_info.get("subscribe_locations") or [])
+        pub_locs = list(module_info.get("publish_locations") or [])
+        mod_path = module_info.get("path") or ""
+
+        # v8 DB format has no location detail — synthesise minimal site dicts
+        # from the module-level 'subscribes'/'publishes' topic lists so that
+        # topic_index_cache stays populated even without call-site data.
+        if not sub_locs:
+            fallback_sub = (
+                module_info.get("subscribes_resolved")
+                or module_info.get("subscribes")
+                or []
+            )
+            sub_locs = [
+                {"topic": t, "resolved_topic": t, "module": mod_name, "path": mod_path}
+                for t in fallback_sub
+                if t
+            ]
+
+        if not pub_locs:
+            fallback_pub = (
+                module_info.get("publishes_resolved")
+                or module_info.get("publishes")
+                or []
+            )
+            pub_locs = [
+                {"topic": t, "resolved_topic": t, "module": mod_name, "path": mod_path}
+                for t in fallback_pub
+                if t
+            ]
+
+        for site in sub_locs:
             if not isinstance(site, dict):
                 continue
             topic = str(site.get("topic") or site.get("resolved_topic") or "").strip()
@@ -424,7 +276,7 @@ def _build_topic_indexes_from_module_mapping(
                 resolved_bucket["topic_aliases"].add(topic)
                 resolved_bucket["subscribers"].append(site)
 
-        for site in module_info.get("publish_locations") or []:
+        for site in pub_locs:
             if not isinstance(site, dict):
                 continue
             topic = str(site.get("topic") or site.get("resolved_topic") or "").strip()
@@ -466,8 +318,13 @@ def _build_topic_health_summary(topic_index: dict[str, dict[str, Any]]) -> dict[
     subscriber_only = 0
 
     for topic_name, info in sorted(topic_index.items()):
-        publishers = len(info.get("publishers") or [])
-        subscribers = len(info.get("subscribers") or [])
+        # Support both compact DB format (pub_count/sub_count) and full in-memory format (lists).
+        if "pub_count" in info:
+            publishers = int(info.get("pub_count") or 0)
+            subscribers = int(info.get("sub_count") or 0)
+        else:
+            publishers = len(info.get("publishers") or [])
+            subscribers = len(info.get("subscribers") or [])
         topic_issues: list[dict[str, Any]] = []
 
         if publishers > 0 and subscribers == 0:
@@ -532,8 +389,16 @@ class InternalTopicScanner:
             ext_root = repo_root / "extended_features"
             self._extra_scan_roots = [ext_root] if ext_root.exists() else []
 
-    def _iter_py_files(self, custom_roots: list[Path] | None = None, include_tests: bool = False):
+    _EMPTY_EXCLUDE_PARTS = frozenset()
+
+    def _iter_py_files(
+        self,
+        custom_roots: list[Path] | None = None,
+        include_tests: bool = False,
+        exclude_dir_parts: frozenset[str] | None = None,
+    ):
         """반복자: Python 파일 순회"""
+        skip = exclude_dir_parts if exclude_dir_parts is not None else self._EMPTY_EXCLUDE_PARTS
         roots = custom_roots or ([self._client_root] + self._extra_scan_roots)
         seen_paths: set[Path] = set()
         for root in roots:
@@ -545,7 +410,7 @@ class InternalTopicScanner:
                     yield root
                 continue
             for path in root.rglob("*.py"):
-                if "__pycache__" in path.parts:
+                if skip and any(part in skip for part in path.parts):
                     continue
                 if not include_tests and {"test", "tests"}.intersection(path.parts):
                     continue
@@ -554,8 +419,17 @@ class InternalTopicScanner:
                 seen_paths.add(path)
                 yield path
 
-    def iter_py_files(self, custom_roots: list[Path] | None = None, include_tests: bool = False):
-        yield from self._iter_py_files(custom_roots=custom_roots, include_tests=include_tests)
+    def iter_py_files(
+        self,
+        custom_roots: list[Path] | None = None,
+        include_tests: bool = False,
+        exclude_dir_parts: frozenset[str] | None = None,
+    ):
+        yield from self._iter_py_files(
+            custom_roots=custom_roots,
+            include_tests=include_tests,
+            exclude_dir_parts=exclude_dir_parts,
+        )
 
     def build_topics_map(self) -> dict[str, str]:
         """Topics.py에서 상수 맵 구축"""
@@ -862,7 +736,7 @@ class InternalTopicScanner:
 class InternalModuleScanner:
     """Builds module-centric event graph (integrated ModuleScanner)."""
 
-    def __init__(self, script_manager: ClassificationScriptManager | None = None) -> None:
+    def __init__(self, script_manager: Classifier | None = None) -> None:
         self._script_manager = script_manager
 
     def build_module_graph(
@@ -871,6 +745,8 @@ class InternalModuleScanner:
         runtime_report: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """모듈 그래프 구축 및 반환"""
+        exclude_role = Classifier.type_name("exclude")
+        other_role = Classifier.type_name("other")
         modules: dict[str, dict[str, Any]] = {}
         topic_to_publishers: dict[str, set[str]] = defaultdict(set)
         topic_to_subscribers: dict[str, set[str]] = defaultdict(set)
@@ -883,9 +759,9 @@ class InternalModuleScanner:
             role_name = (
                 self._script_manager.classify(mod_name, mod_info.get("path"))
                 if self._script_manager
-                else "Other"
+                else other_role
             )
-            if str(role_name).strip().lower() == "exclude":
+            if Classifier.normalize_role_text(role_name).lower() == exclude_role.lower():
                 continue
             entry = _ensure_module(modules, mod_name, path=mod_info.get("path"), script_manager=self._script_manager)
             entry["publishes"] = _resolved_topics(mod_info, "publishes_resolved", "publishes")
@@ -916,9 +792,9 @@ class InternalModuleScanner:
                 role_name = (
                     self._script_manager.classify(mod_name, publisher.get("path"))
                     if self._script_manager
-                    else "Other"
+                    else other_role
                 )
-                if str(role_name).strip().lower() == "exclude":
+                if Classifier.normalize_role_text(role_name).lower() == exclude_role.lower():
                     continue
                 entry = _ensure_module(modules, mod_name, path=publisher.get("path"), script_manager=self._script_manager)
                 entry["runtime_publishes"] = _unique_list(entry["runtime_publishes"] + [topic_name])
@@ -943,9 +819,9 @@ class InternalModuleScanner:
                 role_name = (
                     self._script_manager.classify(mod_name, subscriber.get("path"))
                     if self._script_manager
-                    else "Other"
+                    else other_role
                 )
-                if str(role_name).strip().lower() == "exclude":
+                if Classifier.normalize_role_text(role_name).lower() == exclude_role.lower():
                     continue
                 entry = _ensure_module(modules, mod_name, path=subscriber.get("path"), script_manager=self._script_manager)
                 entry["runtime_subscribes"] = _unique_list(entry["runtime_subscribes"] + [topic_name])
@@ -1052,7 +928,7 @@ class ScanPipeline:
     def __init__(self, repo_root: Path, cache_mgr: CacheManager, classify_script_json: dict[str, Any] | None = None):
         self.repo_root = repo_root
         self.cache_mgr = cache_mgr
-        self.script_manager = ClassificationScriptManager(repo_root, classify_script_json)
+        self.script_manager = Classifier(classify_script=classify_script_json, repo_root=repo_root)
         self.client_root = repo_root / "client"
         self.extended_features_root = repo_root / "extended_features"
         self.topics_file = self.client_root / "event" / "topics.py"
@@ -1086,11 +962,44 @@ class ScanPipeline:
         payload = json.dumps([path.as_posix() for path in roots], ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def _extract_exclude_dir_parts(self) -> frozenset[str]:
+        """Build the set of directory-component names to skip during file iteration.
+
+        Reads name_keywords from the loaded classify_script and treats any
+        keyword that looks like a bare directory name (no wildcards or path
+        separators, does not end with .py) with the configured exclude role as a skip token.
+        """
+        script = self.script_manager.script_json
+        exclude_role = Classifier.type_name("exclude").lower()
+        parts: set[str] = set()
+        for keyword, role in dict(script.get("name_keywords") or {}).items():
+            if Classifier.normalize_role_text(role).lower() != exclude_role:
+                continue
+            token = str(keyword).strip()
+            if (
+                token
+                and "/" not in token
+                and "*" not in token
+                and "?" not in token
+                and not token.endswith(".py")
+            ):
+                parts.add(token)
+        return frozenset(parts)
+
     def _collect_scan_files(self, scan_roots: list[Path]) -> dict[str, dict[str, Any]]:
         inventory: dict[str, dict[str, Any]] = {}
-        for path in self._topic_scanner.iter_py_files(custom_roots=scan_roots, include_tests=False):
-            stat = path.stat()
+        exclude_parts = self._extract_exclude_dir_parts()
+        exclude_role = Classifier.type_name("exclude").lower()
+        for path in self._topic_scanner.iter_py_files(
+            custom_roots=scan_roots,
+            include_tests=False,
+            exclude_dir_parts=exclude_parts,
+        ):
             rel_path = _repo_relative(path, self.repo_root)
+            module_name = _module_from_path(path, self.repo_root)
+            if Classifier.normalize_role_text(self.script_manager.classify(module_name, rel_path)).lower() == exclude_role:
+                continue
+            stat = path.stat()
             inventory[rel_path] = {
                 "path": path,
                 "fingerprint": f"{stat.st_size}:{stat.st_mtime_ns}",
@@ -1120,6 +1029,160 @@ class ScanPipeline:
                 group_name=_module_group(result.module),
             )
 
+    def _topic_declaration_rel_paths(self) -> set[str]:
+        candidates: list[Path] = [self.topics_file]
+        if self.extended_features_root.exists():
+            candidates.extend(self.extended_features_root.rglob("*topics.py"))
+            candidates.extend(self.extended_features_root.rglob("event/topics.py"))
+        rel_paths: set[str] = set()
+        for path in candidates:
+            if not path.exists() or path.suffix != ".py":
+                continue
+            try:
+                rel_paths.add(_repo_relative(path, self.repo_root))
+            except Exception:
+                continue
+        return rel_paths
+
+    @staticmethod
+    def _module_topics(payload: dict[str, Any] | None) -> tuple[set[str], set[str]]:
+        data = payload or {}
+        topics = set(
+            str(v)
+            for v in (
+                list(data.get("publishes") or [])
+                + list(data.get("subscribes") or [])
+            )
+            if str(v).strip()
+        )
+        resolved = set(
+            str(v)
+            for v in (
+                list(data.get("publishes_resolved") or [])
+                + list(data.get("subscribes_resolved") or [])
+            )
+            if str(v).strip()
+        )
+        return topics, resolved
+
+    def _integrity_checkpoint(self, *, scan_data: dict[str, Any] | None = None) -> dict[str, int]:
+        if scan_data:
+            return {
+                "module_records": len(scan_data.get("module_mapping") or {}),
+                "topic_index_keys": len(scan_data.get("topic_index") or {}),
+            }
+        return {
+            "module_records": len(self.repository.load_module_mapping()),
+            "topic_index_keys": len(self.repository.load_cache_table("topic_index_cache")),
+        }
+
+    @staticmethod
+    def _relation_map(relations: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+        mapping: dict[tuple[str, str], dict[str, Any]] = {}
+        for relation in relations:
+            if not isinstance(relation, dict):
+                continue
+            src = str(relation.get("source") or "")
+            dst = str(relation.get("target") or "")
+            if src and dst:
+                mapping[(src, dst)] = relation
+        return mapping
+
+    def _compute_delta(
+        self,
+        *,
+        before_module_mapping: dict[str, dict[str, Any]],
+        after_module_mapping: dict[str, dict[str, Any]],
+        changed_rel_paths: list[str],
+        deleted_rel_paths: list[str],
+        changed_old_modules: list[str],
+        changed_new_modules: list[str],
+        mode: str,
+    ) -> dict[str, Any]:
+        candidates = set(changed_old_modules) | set(changed_new_modules)
+        candidates.update(
+            module_name
+            for module_name in before_module_mapping
+            if module_name not in after_module_mapping
+        )
+        candidates.update(
+            module_name
+            for module_name in after_module_mapping
+            if module_name not in before_module_mapping and module_name in set(changed_new_modules)
+        )
+
+        affected_modules: set[str] = set()
+        affected_topics: set[str] = set()
+        affected_resolved_topics: set[str] = set()
+
+        for module_name in candidates:
+            before_payload = before_module_mapping.get(module_name)
+            after_payload = after_module_mapping.get(module_name)
+            if before_payload == after_payload:
+                continue
+            affected_modules.add(module_name)
+            before_topics, before_resolved = self._module_topics(before_payload)
+            after_topics, after_resolved = self._module_topics(after_payload)
+            affected_topics.update(before_topics | after_topics)
+            affected_resolved_topics.update(before_resolved | after_resolved)
+
+        return {
+            "mode": mode,
+            "changed_rel_paths": sorted(set(changed_rel_paths)),
+            "deleted_rel_paths": sorted(set(deleted_rel_paths)),
+            "changed_file_count": len(changed_rel_paths),
+            "deleted_file_count": len(deleted_rel_paths),
+            "affected_modules": sorted(affected_modules),
+            "affected_topics": sorted(affected_topics),
+            "affected_resolved_topics": sorted(affected_resolved_topics),
+            "impact_counts": {
+                "modules": len(affected_modules),
+                "topics": len(affected_topics),
+                "resolved_topics": len(affected_resolved_topics),
+            },
+        }
+
+    def _validate_incremental_result(self, scan_data: dict[str, Any]) -> None:
+        module_mapping = scan_data.get("module_mapping") or {}
+        topic_index = scan_data.get("topic_index") or {}
+        module_graph = scan_data.get("module_graph") or {}
+        relations = module_graph.get("relations") or []
+        if not isinstance(module_mapping, dict):
+            raise RuntimeError("incremental_validation_failed: invalid module mapping")
+        if not isinstance(topic_index, dict):
+            raise RuntimeError("incremental_validation_failed: invalid topic cache")
+        if not isinstance(relations, list):
+            raise RuntimeError("incremental_validation_failed: invalid relations")
+
+        integrity = self._integrity_checkpoint(scan_data=scan_data)
+        if integrity["module_records"] != len(module_mapping):
+            raise RuntimeError("incremental_validation_failed: module count mismatch")
+
+        cached_module_mapping = self.repository.load_module_mapping()
+        if cached_module_mapping != module_mapping:
+            raise RuntimeError("incremental_validation_failed: repository module mapping mismatch")
+
+    def _run_incremental_with_fallback(
+        self,
+        operation,
+        *,
+        scan_roots: list[Path],
+    ) -> tuple[dict[str, Any], bool]:
+        try:
+            scan_data = operation()
+            self._validate_incremental_result(scan_data)
+            return scan_data, False
+        except Exception as exc:
+            fallback_scan_data = self.run_full_scan(scan_roots)
+            fallback_scan_data.setdefault("delta", {})
+            fallback_scan_data["delta"].update(
+                {
+                    "mode": "full-fallback",
+                    "fallback_reason": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            return fallback_scan_data, True
+
     def _rebuild_materialized_views(self, runtime_report: dict[str, Any]) -> dict[str, Any]:
         module_mapping = self.repository.load_module_mapping()
         topic_index, resolved_topic_index = _build_topic_indexes_from_module_mapping(module_mapping)
@@ -1127,7 +1190,6 @@ class ScanPipeline:
         module_graph = self._module_scanner.build_module_graph(module_mapping, runtime_report)
         self.repository.write_summary_caches(
             topic_index=topic_index,
-            resolved_topic_index=resolved_topic_index,
             module_graph=module_graph,
         )
         return {
@@ -1141,13 +1203,9 @@ class ScanPipeline:
 
     def _load_from_repository(self, runtime_report: dict[str, Any]) -> dict[str, Any]:
         module_mapping = self.repository.load_module_mapping()
-        topic_index = self.repository.load_cache_table("topic_index_cache")
-        resolved_topic_index = self.repository.load_cache_table("resolved_topic_index_cache")
+        topic_index, resolved_topic_index = _build_topic_indexes_from_module_mapping(module_mapping)
         topic_health = _build_topic_health_summary(topic_index)
         module_graph = self._module_scanner.build_module_graph(module_mapping, runtime_report)
-        cached_relations = self.repository.load_module_relations()
-        if cached_relations:
-            module_graph["relations"] = cached_relations
         scan_data = {
             "module_mapping": module_mapping,
             "topic_index": topic_index,
@@ -1157,9 +1215,11 @@ class ScanPipeline:
             "topic_health": topic_health,
             "scan_state": self.repository.load_scan_state(),
         }
-        scan_data["scan_state"] = scan_state = self.repository.load_scan_state()
-        self.cache_mgr.save_scan_summary(scan_state, scan_data)
         return scan_data
+
+    def reload_from_repository(self) -> dict[str, Any]:
+        """Return scan_data reconstructed from repository caches without file re-scan."""
+        return self._load_from_repository(runtime_report={})
 
     def run_full_scan(self, custom_paths: list[Path] | None = None) -> dict[str, Any]:
         scan_roots = self._normalize_scan_roots(custom_paths)
@@ -1169,20 +1229,37 @@ class ScanPipeline:
         self._persist_results(results, inventory)
         runtime_report: dict[str, Any] = {}
         scan_data = self._rebuild_materialized_views(runtime_report)
+        integrity = self._integrity_checkpoint(scan_data=scan_data)
         scan_state = {
             "mode": "full",
+            "execution_mode": "full",
             "db_file": self.cache_mgr.db_file.name,
             "last_scan_at": datetime.now().isoformat(timespec="seconds"),
             "last_incremental_scan_at": None,
             "changed_file_count": len(results),
             "deleted_file_count": 0,
             "tracked_file_count": len(inventory),
+            "integrity": integrity,
         }
         self.repository.save_scan_state(scan_state)
         self.repository.set_metadata("rules_hash", hashlib.sha256(json.dumps(self.script_manager.script_json, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest())
         self.repository.set_metadata("scan_roots_signature", self._scan_roots_signature(scan_roots))
         scan_data["scan_state"] = scan_state
-        self.cache_mgr.save_scan_summary(scan_state, scan_data)
+        scan_data["delta"] = {
+            "mode": "full",
+            "changed_file_count": len(results),
+            "deleted_file_count": 0,
+            "affected_modules": sorted((scan_data.get("module_mapping") or {}).keys()),
+            "affected_topics": sorted((scan_data.get("topic_index") or {}).keys()),
+            "affected_resolved_topics": sorted((scan_data.get("resolved_topic_index") or {}).keys()),
+            "affected_relation_pairs": [
+                {"source": rel.get("source"), "target": rel.get("target")}
+                for rel in (scan_data.get("module_graph") or {}).get("relations") or []
+            ],
+            "integrity_before": integrity,
+            "integrity_after": integrity,
+        }
+        self.cache_mgr.save_scan_summary(scan_state, scan_data, persist_caches=False)
         return scan_data
 
     def load_or_scan(self, custom_paths: list[Path] | None = None, force_full_rebuild: bool = False) -> dict[str, Any]:
@@ -1203,30 +1280,157 @@ class ScanPipeline:
             if stored_inventory.get(rel_path, {}).get("fingerprint") != info["fingerprint"]
         )
         deleted_rel_paths = sorted(rel_path for rel_path in stored_inventory if rel_path not in inventory)
-        topics_rel_path = _repo_relative(self.topics_file, self.repo_root) if self.topics_file.exists() else None
+        declaration_rel_paths = self._topic_declaration_rel_paths()
+        tracked_count = max(1, len(stored_inventory) if stored_inventory else len(inventory) or 1)
+        changed_ratio = (len(changed_rel_paths) + len(deleted_rel_paths)) / tracked_count
         requires_full_rebuild = force_full_rebuild or roots_changed or not stored_inventory
-        if topics_rel_path and (topics_rel_path in changed_rel_paths or topics_rel_path in deleted_rel_paths):
+        if declaration_rel_paths.intersection(set(changed_rel_paths) | set(deleted_rel_paths)):
+            requires_full_rebuild = True
+        if changed_ratio >= 0.4:
             requires_full_rebuild = True
 
         if requires_full_rebuild:
             return self.run_full_scan(scan_roots)
 
-        if deleted_rel_paths:
-            self.repository.delete_paths(deleted_rel_paths)
-        if changed_rel_paths:
-            file_results = self._scan_files(changed_rel_paths, inventory)
-            self._persist_results(file_results, inventory)
+        previous_state = self.repository.load_scan_state()
+        integrity_before = self._integrity_checkpoint()
 
-        if changed_rel_paths or deleted_rel_paths or rules_changed:
-            scan_data = self._rebuild_materialized_views(runtime_report)
-            mode = "incremental" if (changed_rel_paths or deleted_rel_paths) else "rules-only"
-        else:
+        if not changed_rel_paths and not deleted_rel_paths and not rules_changed:
             scan_data = self._load_from_repository(runtime_report)
             mode = "noop"
+            delta = {
+                "mode": "noop",
+                "changed_file_count": 0,
+                "deleted_file_count": 0,
+                "affected_modules": [],
+                "affected_topics": [],
+                "affected_resolved_topics": [],
+                "affected_relation_pairs": [],
+                "integrity_before": integrity_before,
+                "integrity_after": self._integrity_checkpoint(scan_data=scan_data),
+            }
+        elif rules_changed and not changed_rel_paths and not deleted_rel_paths:
+            scan_data = self._rebuild_materialized_views(runtime_report)
+            mode = "rules-only"
+            delta = {
+                "mode": "rules-only",
+                "changed_file_count": 0,
+                "deleted_file_count": 0,
+                "affected_modules": sorted((scan_data.get("module_mapping") or {}).keys()),
+                "affected_topics": sorted((scan_data.get("topic_index") or {}).keys()),
+                "affected_resolved_topics": sorted((scan_data.get("resolved_topic_index") or {}).keys()),
+                "affected_relation_pairs": [
+                    {"source": rel.get("source"), "target": rel.get("target")}
+                    for rel in (scan_data.get("module_graph") or {}).get("relations") or []
+                ],
+                "integrity_before": integrity_before,
+                "integrity_after": self._integrity_checkpoint(scan_data=scan_data),
+            }
+        else:
+            def _incremental_operation() -> dict[str, Any]:
+                old_module_mapping = self.repository.load_module_mapping()
 
-        previous_state = self.repository.load_scan_state()
+                changed_old_modules = [
+                    str(stored_inventory.get(path, {}).get("module_name") or "")
+                    for path in changed_rel_paths
+                    if str(stored_inventory.get(path, {}).get("module_name") or "")
+                ]
+
+                stale_rel_paths = sorted(set(deleted_rel_paths) | set(changed_rel_paths))
+                if stale_rel_paths:
+                    self.repository.delete_paths(stale_rel_paths)
+
+                file_results: list[FileScanResult] = []
+                if changed_rel_paths:
+                    file_results = self._scan_files(changed_rel_paths, inventory)
+                    self._persist_results(file_results, inventory)
+
+                changed_new_modules = [result.module for result in file_results]
+
+                module_mapping = self.repository.load_module_mapping()
+                topic_index, resolved_topic_index = _build_topic_indexes_from_module_mapping(module_mapping)
+                module_graph = self._module_scanner.build_module_graph(module_mapping, runtime_report)
+
+                delta_payload = self._compute_delta(
+                    before_module_mapping=old_module_mapping,
+                    after_module_mapping=module_mapping,
+                    changed_rel_paths=changed_rel_paths,
+                    deleted_rel_paths=deleted_rel_paths,
+                    changed_old_modules=changed_old_modules,
+                    changed_new_modules=changed_new_modules,
+                    mode="incremental",
+                )
+
+                affected_topics = set(delta_payload.get("affected_topics") or [])
+                affected_resolved_topics = set(delta_payload.get("affected_resolved_topics") or [])
+                affected_modules = set(delta_payload.get("affected_modules") or [])
+
+                topic_upserts = {
+                    key: topic_index[key]
+                    for key in affected_topics
+                    if key in topic_index
+                }
+                topic_deletes = [
+                    key
+                    for key in affected_topics
+                    if key not in topic_index
+                ]
+                resolved_upserts = {
+                    key: resolved_topic_index[key]
+                    for key in affected_resolved_topics
+                    if key in resolved_topic_index
+                }
+                resolved_deletes = [
+                    key
+                    for key in affected_resolved_topics
+                    if key not in resolved_topic_index
+                ]
+
+                role_updates = {
+                    module_name: {
+                        "role": (module_graph.get("modules") or {}).get(module_name, {}).get("role"),
+                        "group": (module_graph.get("modules") or {}).get(module_name, {}).get("group"),
+                    }
+                    for module_name in affected_modules
+                    if module_name in (module_graph.get("modules") or {})
+                }
+
+                self.repository.patch_summary_caches(
+                    topic_index_upserts=topic_upserts,
+                    topic_index_deletes=topic_deletes,
+                    resolved_topic_index_upserts=resolved_upserts,
+                    resolved_topic_index_deletes=resolved_deletes,
+                    module_role_updates=role_updates,
+                )
+
+                topic_health = _build_topic_health_summary(topic_index)
+                scan_data_local = {
+                    "module_mapping": module_mapping,
+                    "topic_index": topic_index,
+                    "resolved_topic_index": resolved_topic_index,
+                    "module_graph": module_graph,
+                    "runtime_report": runtime_report,
+                    "topic_health": topic_health,
+                    "delta": delta_payload,
+                }
+
+                return scan_data_local
+
+            scan_data, fallback_used = self._run_incremental_with_fallback(
+                _incremental_operation,
+                scan_roots=scan_roots,
+            )
+            if fallback_used:
+                return scan_data
+            mode = "incremental"
+            delta = scan_data.get("delta") or {}
+
+        integrity_after = self._integrity_checkpoint(scan_data=scan_data)
+        delta["integrity_before"] = integrity_before
+        delta["integrity_after"] = integrity_after
         scan_state = {
             "mode": mode,
+            "execution_mode": mode,
             "db_file": self.cache_mgr.db_file.name,
             "last_scan_at": datetime.now().isoformat(timespec="seconds"),
             "last_incremental_scan_at": datetime.now().isoformat(timespec="seconds"),
@@ -1234,14 +1438,25 @@ class ScanPipeline:
             "deleted_file_count": len(deleted_rel_paths),
             "tracked_file_count": len(inventory),
             "previous_mode": previous_state.get("mode"),
+            "integrity": integrity_after,
+            "delta": {
+                "mode": delta.get("mode", mode),
+                "changed_file_count": delta.get("changed_file_count", len(changed_rel_paths)),
+                "deleted_file_count": delta.get("deleted_file_count", len(deleted_rel_paths)),
+                "affected_modules": list(delta.get("affected_modules") or []),
+                "affected_topics": list(delta.get("affected_topics") or []),
+                "affected_resolved_topics": list(delta.get("affected_resolved_topics") or []),
+                "impact_counts": dict(delta.get("impact_counts") or {}),
+            },
         }
         if mode == "noop" and previous_state.get("last_incremental_scan_at"):
             scan_state["last_incremental_scan_at"] = previous_state.get("last_incremental_scan_at")
-        self.repository.save_scan_state(scan_state)
-        self.repository.set_metadata("rules_hash", rules_hash)
-        self.repository.set_metadata("scan_roots_signature", scan_roots_signature)
         scan_data["scan_state"] = scan_state
-        self.cache_mgr.save_scan_summary(scan_state, None)
+        scan_data["delta"] = delta
+        if mode != "noop":
+            self.repository.set_metadata("rules_hash", rules_hash)
+            self.repository.set_metadata("scan_roots_signature", scan_roots_signature)
+            self.cache_mgr.save_scan_summary(scan_state, scan_data, persist_caches=False)
         return scan_data
 
 
@@ -1249,5 +1464,4 @@ __all__ = [
     "ScanPipeline",
     "InternalTopicScanner",
     "InternalModuleScanner",
-    "ClassificationScriptManager",
 ]

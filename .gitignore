@@ -1,0 +1,55 @@
+# Python-specific files
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+client/test/__pycache__/
+actions-runner/*
+
+
+# Private data
+token.json
+data/
+old_file/
+docs_2/P1/old_docs/
+docs_2/**
+**/docs_2/**
+**/docs/**
+docs/
+**/docs/**
+event_processing/**
+
+# Environment variables (Cloud Functions)
+.env.yaml
+*.env
+
+# Cache directories
+.cache/
+pip-cache/
+.pytest_cache/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+
+# Operating System files
+.DS_Store
+
+# IDE files
+.idea/
+
+# Build artifacts
+dist/
+
+# Temporary files
+*.tmp
+.agent_index/
+
+# Windows batch files
+*.bat
+*.cmd
+*.exe
+
+# Test artifact logs
+test_results.log
+client/utils/client_config.ini
