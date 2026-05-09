@@ -10,37 +10,15 @@
   "module_role_overrides": {},
   "classify_script": {
     "direct_paths": {
-      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_date_format.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_generic.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_namelist_panel/parameter_panel_namelist.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/parameter_panel_prefix.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/settings_dialog_modul/tab_general/tab_sub_parameter_panel/tab_sub_parameter.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/extended_features/ESF_company/ui/company_parameter_panel.py": "View(plugin)",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/property/group_3/group_3_AI_rename.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/property/group_1/group_1_metadata.py": "View",
-      "C:/Users/user/Documents/github/turbo-system/client/ui/main_window.py": "View"
     },
     "name_keywords": {
       "__init__.py": "exclude",
-      "*.history.py": "exclude",
       "service": "Service",
-      "sub_dialog_": "View",
       "servic_*.py": "Service"
     },
     "path_patterns": {
-      "extended_features/**/event/*": "event(plugin)",
-      "extended_features/**/event/*_topics.py": "Topic(plugin)",
-      "extended_features/**/services/*.py": "Service(plugin)"
     },
     "defaults": {
-      "_dialog": "View",
-      "_view": "View",
-      "_controller": "Controller",
-      "topics": "Topic",
-      "_model": "Model",
-      "_service": "Service",
-      "_manager": "Management",
-      "_management": "Management"
     },
     "types": [
       "Controller",
